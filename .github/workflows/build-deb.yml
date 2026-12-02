@@ -1,1 +1,94 @@
+name: Build RootHide DEB
 
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build iphoneos-arm64e package
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+
+    env:
+      THEOS: ${{ runner.temp }}/roothide-theos
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+
+      - name: Install build dependencies
+        run: brew install dpkg ldid make
+
+      - name: Install official RootHide Theos
+        run: |
+          git clone --depth 1 --recurse-submodules --shallow-submodules \
+            https://github.com/roothide/theos.git "$THEOS"
+
+      - name: Build RootHide package
+        run: |
+          export PATH="$(brew --prefix make)/libexec/gnubin:$PATH"
+          make clean
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide \
+            -j"$(sysctl -n hw.logicalcpu)"
+
+      - name: Validate package and prepare download
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          packages=(packages/*.deb)
+          if (( ${#packages[@]} != 1 )); then
+            echo "Expected exactly one .deb, found ${#packages[@]}" >&2
+            exit 1
+          fi
+
+          deb="${packages[0]}"
+          package_arch="$(dpkg-deb -f "$deb" Architecture)"
+          if [[ "$package_arch" != "iphoneos-arm64e" ]]; then
+            echo "Wrong Debian architecture: $package_arch" >&2
+            exit 1
+          fi
+
+          extract_dir="$RUNNER_TEMP/uiinspector-package"
+          rm -rf "$extract_dir"
+          mkdir -p "$extract_dir"
+          dpkg-deb -x "$deb" "$extract_dir"
+
+          dylib="$(find "$extract_dir" -type f -name 'UIInspectorRootHide.dylib' -print -quit)"
+          if [[ -z "$dylib" ]]; then
+            echo "UIInspectorRootHide.dylib is missing from the package" >&2
+            exit 1
+          fi
+
+          binary_arches="$(lipo -archs "$dylib")"
+          if [[ " $binary_arches " != *" arm64 "* || " $binary_arches " != *" arm64e "* ]]; then
+            echo "Required Mach-O slices are missing: $binary_arches" >&2
+            exit 1
+          fi
+
+          mkdir -p artifacts
+          output="artifacts/$(basename "$deb")"
+          cp "$deb" "$output"
+          echo "DEB_PATH=$output" >> "$GITHUB_ENV"
+
+          echo "Package: $deb"
+          echo "Debian architecture: $package_arch"
+          echo "Mach-O architectures: $binary_arches"
+          dpkg-deb --info "$deb"
+          dpkg-deb --contents "$deb"
+
+      - name: Upload installable DEB
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ env.DEB_PATH }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
