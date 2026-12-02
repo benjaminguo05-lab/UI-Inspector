@@ -1,0 +1,9 @@
+Package: com.local.uiinspector.roothide
+Name: UI Inspector (RootHide)
+Version: 1.0.0
+Architecture: iphoneos-arm
+Description: Tap a UIKit element to reveal its runtime class and UI metadata.
+Maintainer: Local Developer
+Author: Local Developer
+Section: Tweaks
+Depends: firmware (>= 15.0), mobilesubstrate
